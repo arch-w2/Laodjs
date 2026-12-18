@@ -1,0 +1,1689 @@
+-- ============================================================
+--  RICK HUB | Block Spin (v3.2)
+-- ============================================================
+
+-- ══════════════════════════════════════════════════════════════
+--  SERVICES
+-- ══════════════════════════════════════════════════════════════
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local Debris = game:GetService("Debris")
+local Workspace = game:GetService("Workspace")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local TeleportService = game:GetService("TeleportService")
+local HttpService = game:GetService("HttpService")
+local CoreGui = game:GetService("CoreGui")
+
+-- ── Remotes / Modules ────────────────────────────────────────
+local Remotes = ReplicatedStorage:WaitForChild("Remotes", 10)
+local Util, BuyPromptUI, EmotesUI, EmotesList, CoreUI, CharModule, Net, Items, MeleeItems, CrateController
+pcall(function() Util            = require(ReplicatedStorage.Modules.Core.Util) end)
+pcall(function() BuyPromptUI     = require(ReplicatedStorage.Modules.Game.UI.BuyPromptUI) end)
+pcall(function() EmotesUI        = require(ReplicatedStorage.Modules.Game.Emotes.EmotesUI) end)
+pcall(function() EmotesList      = require(ReplicatedStorage.Modules.Game.Emotes.EmotesList) end)
+pcall(function() CoreUI          = require(ReplicatedStorage.Modules.Core.UI) end)
+pcall(function() CharModule      = require(ReplicatedStorage.Modules.Core.Char) end)
+pcall(function() Net             = require(ReplicatedStorage.Modules.Core.Net) end)
+pcall(function() Items           = ReplicatedStorage:WaitForChild("Items", 5) end)
+pcall(function() if Items then MeleeItems = Items:WaitForChild("melee", 5) end end)
+pcall(function() CrateController = require(ReplicatedStorage.Modules.Game.CrateSystem.Crate) end)
+
+-- ── Local Player ──────────────────────────────────────────────
+local LocalPlayer = Players.LocalPlayer
+local Character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+local Humanoid = Character:WaitForChild("Humanoid")
+local HRP = Character:WaitForChild("HumanoidRootPart")
+local Camera = Workspace.CurrentCamera
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+local Backpack = LocalPlayer:WaitForChild("Backpack")
+
+LocalPlayer.CharacterAdded:Connect(function(newChar)
+    Character = newChar
+    Humanoid = newChar:WaitForChild("Humanoid")
+    HRP = newChar:WaitForChild("HumanoidRootPart")
+    Backpack = LocalPlayer:WaitForChild("Backpack")
+end)
+
+-- ── Misc Setup ───────────────────────────────────────────────
+local isMobile = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+local DroppedItems = Workspace:WaitForChild("DroppedItems")
+local itemDrawings = {}
+local espData = {}
+local positionHistory = {}
+local WeaponRegistry = {}
+local PlayerBillboards = {}
+local excludedPlayers = {}
+local itemPickupTrack = {}
+local originalAttribs = {}
+
+local RarityColors = {
+    Common   = Color3.fromRGB(255, 255, 255),
+    Uncommon = Color3.fromRGB(99, 255, 52),
+    Rare     = Color3.fromRGB(51, 170, 255),
+    Epic     = Color3.fromRGB(237, 44, 255),
+    Legendary= Color3.fromRGB(255, 150, 0),
+    Omega    = Color3.fromRGB(255, 20, 51),
+}
+
+-- ── State Variables ──────────────────────────────────────────
+local silentAimEnabled    = false
+local fovRadius           = 120
+local aimTarget           = nil
+local nameESPEnabled      = false
+local distanceESPEnabled  = false
+local healthESPEnabled    = false
+local chamsESPEnabled     = false
+local inventoryESPEnabled = false
+local droppedESPEnabled   = false
+local jumpPowerEnabled    = false
+local infiniteStaminaEnabled = false
+local antiLockEnabled     = false
+local antiRagdollEnabled  = false
+local meleeAuraEnabled    = false
+local autoAttackEnabled   = false
+local skipCrateEnabled    = false
+local bumpAuraEnabled     = false
+local hackerESPEnabled    = false
+local fpsBoostEnabled     = false
+local hideNameEnabled     = false
+spectateEnabled = false
+spectateTarget = nil
+spectateConn = nil
+
+-- ══════════════════════════════════════════════════════════════
+--  SKIP ANIMATION (SIEMPRE ACTIVO)
+-- ══════════════════════════════════════════════════════════════
+local origTween
+pcall(function()
+    if Util and Util.tween then
+        origTween = Util.tween
+        Util.tween = function(obj, info, target)
+            if obj and obj:IsA("NumberValue") and target and target.Value ~= nil then
+                obj.Value = target.Value
+                return { Cancel = function() end }
+            end
+            return origTween(obj, info, target)
+        end
+    end
+end)
+
+local function setupInstantSell()
+    if not BuyPromptUI then return end
+    local ok, sellBtn = pcall(function() return BuyPromptUI.get("SellPromptSellButton") end)
+    if not ok or not sellBtn then return end
+    local holdStroke = sellBtn:FindFirstChild("HoldStroke", true)
+    if holdStroke then
+        holdStroke.Enabled = false
+        local grad = holdStroke:FindFirstChildOfClass("UIGradient")
+        if grad then grad.Enabled = false end
+    end
+    for _, v in pairs(sellBtn:GetDescendants()) do
+        if v:IsA("NumberValue") then v.Value = 1 end
+    end
+end
+
+pcall(function()
+    local BuyPromptUIModule = require(ReplicatedStorage.Modules.Game.UI.BuyPromptUI)
+    if BuyPromptUIModule.loaded then
+        local old_loaded = BuyPromptUIModule.loaded
+        BuyPromptUIModule.loaded = function(...)
+            local result = old_loaded(...)
+            task.spawn(function() task.wait(0.1); setupInstantSell() end)
+            return result
+        end
+    end
+end)
+
+task.spawn(function() task.wait(0.5); setupInstantSell() end)
+
+pcall(function()
+    local UtilModule = require(ReplicatedStorage.Modules.Core.Util)
+    if UtilModule.tween then
+        local old_tween = UtilModule.tween
+        UtilModule.tween = function(instance, tweenInfo, properties, ...)
+            if instance:IsA("NumberValue") and properties.Value == 1 then
+                if tweenInfo.Time > 0 then
+                    tweenInfo = TweenInfo.new(0, tweenInfo.EasingStyle, tweenInfo.EasingDirection, tweenInfo.RepeatCount, tweenInfo.Reverses, tweenInfo.DelayTime)
+                end
+            end
+            return old_tween(instance, tweenInfo, properties, ...)
+        end
+    end
+end)
+
+-- ══════════════════════════════════════════════════════════════
+--  FPS BOOST MEJORADO
+-- ══════════════════════════════════════════════════════════════
+local fpsBoostOriginals = {}
+
+local function applyFpsBoost()
+    local Lighting = game:GetService("Lighting")
+    local Terrain = Workspace.Terrain
+
+    fpsBoostOriginals.GlobalShadows   = Lighting.GlobalShadows
+    fpsBoostOriginals.ShadowSoftness  = Lighting.ShadowSoftness
+    fpsBoostOriginals.FogEnd          = Lighting.FogEnd
+    fpsBoostOriginals.FogStart        = Lighting.FogStart
+    fpsBoostOriginals.Brightness      = Lighting.Brightness
+    fpsBoostOriginals.AmbientColor    = Lighting.Ambient
+    fpsBoostOriginals.ClockTime       = Lighting.ClockTime
+    fpsBoostOriginals.GlobalWind      = Workspace.GlobalWind
+    fpsBoostOriginals.WaterWaveSpeed  = Terrain.WaterWaveSpeed
+    fpsBoostOriginals.WaterReflectance = Terrain.WaterReflectance
+    fpsBoostOriginals.Decoration      = Terrain.Decoration
+    fpsBoostOriginals.effects         = {}
+    fpsBoostOriginals.parts           = {}
+    fpsBoostOriginals.particles       = {}
+    fpsBoostOriginals.textures        = {}
+    fpsBoostOriginals.fidelity        = {}
+
+    Lighting.GlobalShadows  = false
+    Lighting.ShadowSoftness = 0
+    Lighting.FogEnd   = 100000
+    Lighting.FogStart = 100000
+    Lighting.Brightness = 0.4
+    Lighting.Ambient = Color3.fromRGB(60,60,60)
+    Lighting.ClockTime = 10
+    Workspace.GlobalWind = Vector3.zero
+    Terrain.WaterWaveSpeed = 0
+    Terrain.WaterReflectance = 0
+    Terrain.Decoration = false
+
+    for _, obj in ipairs(Lighting:GetDescendants()) do
+        if obj:IsA("PostEffect") or obj:IsA("Atmosphere") or obj:IsA("Sky") or obj:IsA("BloomEffect") or obj:IsA("BlurEffect") or obj:IsA("ColorCorrectionEffect") or obj:IsA("DepthOfFieldEffect") or obj:IsA("SunRaysEffect") then
+            fpsBoostOriginals.effects[obj] = obj.Enabled
+            pcall(function() obj.Enabled = false end)
+        end
+    end
+    pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
+    pcall(function() settings().Rendering.EagerBulkExecution = true end)
+    pcall(function() Workspace.StreamingEnabled = true end)
+
+    for _, v in ipairs(Workspace:GetDescendants()) do
+        if v:IsA("BasePart") then
+            fpsBoostOriginals.parts[v] = v.CastShadow
+            pcall(function() v.CastShadow = false end)
+            pcall(function() v.RenderFidelity = Enum.RenderFidelity.Performance end)
+            if v:IsA("MeshPart") then
+                pcall(function() sethiddenproperty(v, "LevelOfDetail", 0) end)
+            end
+        elseif v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Smoke") or v:IsA("Sparkles") or v:IsA("Fire") then
+            fpsBoostOriginals.particles[v] = v.Enabled
+            pcall(function() v.Enabled = false end)
+            if v:IsA("ParticleEmitter") then
+                pcall(function() v.Rate = 0 end)
+                pcall(function() v.LightEmission = 0 end)
+            end
+        elseif v:IsA("Decal") or v:IsA("Texture") or v:IsA("SurfaceAppearance") then
+            fpsBoostOriginals.textures[v] = v.Transparency
+            pcall(function() v.Transparency = 1 end)
+        elseif v:IsA("SpecialMesh") then
+            fpsBoostOriginals.fidelity[v] = v.Scale
+            pcall(function() v.Scale = v.Scale * Vector3.new(1,1,1) end)
+        end
+    end
+
+    for _, gui in ipairs(Workspace:GetDescendants()) do
+        if gui:IsA("SurfaceGui") then
+            pcall(function() gui.Enabled = false end)
+        end
+    end
+
+    local fpsCap = 144
+    pcall(function() setfpscap(fpsCap) end)
+    pcall(function() syn.setfpscap(fpsCap) end)
+    pcall(function() fluxus.setfpscap(fpsCap) end)
+end
+
+local function removeFpsBoost()
+    local Lighting = game:GetService("Lighting")
+    local Terrain = Workspace.Terrain
+
+    if fpsBoostOriginals.GlobalShadows  ~= nil then Lighting.GlobalShadows  = fpsBoostOriginals.GlobalShadows end
+    if fpsBoostOriginals.ShadowSoftness ~= nil then Lighting.ShadowSoftness = fpsBoostOriginals.ShadowSoftness end
+    if fpsBoostOriginals.FogEnd   ~= nil then Lighting.FogEnd   = fpsBoostOriginals.FogEnd end
+    if fpsBoostOriginals.FogStart ~= nil then Lighting.FogStart = fpsBoostOriginals.FogStart end
+    if fpsBoostOriginals.Brightness ~= nil then Lighting.Brightness = fpsBoostOriginals.Brightness end
+    if fpsBoostOriginals.AmbientColor ~= nil then Lighting.Ambient = fpsBoostOriginals.AmbientColor end
+    if fpsBoostOriginals.ClockTime ~= nil then Lighting.ClockTime = fpsBoostOriginals.ClockTime end
+    if fpsBoostOriginals.GlobalWind ~= nil then Workspace.GlobalWind = fpsBoostOriginals.GlobalWind end
+    if fpsBoostOriginals.WaterWaveSpeed ~= nil then Terrain.WaterWaveSpeed = fpsBoostOriginals.WaterWaveSpeed end
+    if fpsBoostOriginals.WaterReflectance ~= nil then Terrain.WaterReflectance = fpsBoostOriginals.WaterReflectance end
+    if fpsBoostOriginals.Decoration ~= nil then Terrain.Decoration = fpsBoostOriginals.Decoration end
+
+    if fpsBoostOriginals.effects then for obj, v in pairs(fpsBoostOriginals.effects) do pcall(function() obj.Enabled = v end) end end
+    if fpsBoostOriginals.particles then for v, e in pairs(fpsBoostOriginals.particles) do pcall(function() v.Enabled = e end) end end
+    if fpsBoostOriginals.textures then for v, t in pairs(fpsBoostOriginals.textures) do pcall(function() v.Transparency = t end) end end
+    if fpsBoostOriginals.parts then for v, c in pairs(fpsBoostOriginals.parts) do pcall(function() v.CastShadow = c end) end end
+    if fpsBoostOriginals.fidelity then for v, f in pairs(fpsBoostOriginals.fidelity) do pcall(function() if v:IsA("MeshPart") then v.RenderFidelity = f end end) end end
+
+    pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Automatic end)
+    pcall(function() setfpscap(60) end)
+    pcall(function() syn.setfpscap(60) end)
+    pcall(function() fluxus.setfpscap(60) end)
+    fpsBoostOriginals = {}
+end
+
+-- ══════════════════════════════════════════════════════════════
+--  UTILITY
+-- ══════════════════════════════════════════════════════════════
+local function getPing()
+    local gui = LocalPlayer:FindFirstChild("PlayerGui")
+    if not gui then return 0.2 end
+    local stats = gui:FindFirstChild("NetworkStats")
+    if not stats then return 0.2 end
+    local label = stats:FindFirstChild("PingLabel")
+    if not label then return 0.2 end
+    local num = tonumber(tostring(label.Text):match("%d+"))
+    if not num then return 0.2 end
+    local ping = num / 1000
+    return (ping < 0 or ping > 2) and 0.2 or ping
+end
+
+local function isPlayerExcluded(name)
+    for _, entry in ipairs(excludedPlayers) do
+        if entry ~= "" and string.find(string.lower(name), string.lower(entry)) then return true end
+    end
+    return false
+end
+
+local Counter
+pcall(function()
+    for _, v in ipairs(getgc(true)) do
+        if typeof(v) == "table" and rawget(v, "event") and rawget(v, "func") then
+            Counter = v; break
+        end
+    end
+end)
+
+local function netGet(...)
+    if not Counter or not Counter.func then return end
+    local args = { ... }
+    for i, v in ipairs(args) do
+        if typeof(v) == "Instance" then
+            if v:IsA("Model") and #v:GetChildren() == 0 then
+                local dropped = Workspace:FindFirstChild("DroppedItems")
+                if dropped then
+                    local model = dropped:FindFirstChildWhichIsA("Model")
+                    if model then args[i] = model else return end
+                else return end
+            end
+        end
+    end
+    Counter.func = (Counter.func or 0) + 1
+    local get = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("Get")
+    return get:InvokeServer(Counter.func, unpack(args))
+end
+
+local Send = {}
+function Send.send(...)
+    Counter.event = Counter.event + 1
+    Remotes.Send:FireServer(Counter.event, ...)
+end
+
+-- ══════════════════════════════════════════════════════════════
+--  PREDICTION / AIM HELPERS
+-- ══════════════════════════════════════════════════════════════
+local HISTORY_SIZE = 5
+
+Players.PlayerRemoving:Connect(function(player)
+    positionHistory[player] = nil
+end)
+
+local function calculateVelocity(player)
+    local hist = positionHistory[player]
+    if not hist or #hist < 2 then return Vector3.zero end
+    local sum, totalWeight = Vector3.zero, 0
+    for i = 2, #hist do
+        local dt = hist[i].time - hist[i-1].time
+        if dt > 0 then
+            local vel = (hist[i].pos - hist[i-1].pos) / dt
+            local weight = i
+            sum = sum + vel * weight
+            totalWeight = totalWeight + weight
+        end
+    end
+    if totalWeight == 0 then return Vector3.zero end
+    return sum / totalWeight
+end
+
+local function predictPosition(part, root)
+    if not part then return part.Position end
+    local player = part.Parent and Players:GetPlayerFromCharacter(part.Parent)
+    local vel = (player and calculateVelocity(player)) or Vector3.zero
+    local ping = math.clamp(getPing(), 0.06, 0.20)
+    local hSpeed = Vector3.new(vel.X, 0, vel.Z).Magnitude
+    local mult = 1.15
+    if hSpeed > 60 then mult = 1.50 elseif hSpeed > 50 then mult = 1.42 elseif hSpeed > 35 then mult = 1.32 elseif hSpeed > 20 then mult = 1.22 elseif hSpeed > 10 then mult = 1.15 end
+    if ping > 0.15 then mult = mult * 0.93 end
+    local horizontal = Vector3.new(vel.X, 0, vel.Z) * ping * mult
+    local vertical   = Vector3.new(0, math.clamp(vel.Y * ping * 0.30, -4, 4), 0)
+    local jumpBoost  = Vector3.new(0, vel.Y > 20 and 0.50 or vel.Y > 15 and 0.35 or 0, 0)
+    local offset     = Vector3.zero
+    if part.Name == "Head" then
+        offset = Vector3.new(0, hSpeed > 30 and 0.14 or hSpeed > 22 and 0.10 or 0.05, 0)
+    end
+    return part.Position + horizontal + vertical + jumpBoost + offset
+end
+
+local _rayParams = RaycastParams.new()
+_rayParams.FilterType = Enum.RaycastFilterType.Exclude
+
+local function isBehindWall(origin, target, targetChar)
+    if not origin or not target then return false end
+    local dir = target - origin
+    if dir.Magnitude < 1 then return false end
+    local myChar = LocalPlayer.Character
+    local excl = {}
+    if myChar     then excl[#excl+1] = myChar     end
+    if targetChar then excl[#excl+1] = targetChar end
+    _rayParams.FilterDescendantsInstances = excl
+    local result = workspace:Raycast(origin, dir, _rayParams)
+    return result ~= nil
+end
+
+local function getClosestTarget()
+    -- Prefiere al jugador más cercano a la mira que NO esté tapado por una pared;
+    -- si todos están tapados, usa el más cercano a la mira.
+    local cam = Workspace.CurrentCamera or Camera
+    local bestClear, bestClearDist = nil, fovRadius
+    local bestAny, bestAnyDist = nil, fovRadius
+    local center = Vector2.new(cam.ViewportSize.X/2, cam.ViewportSize.Y/2)
+    local myHead = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Head")
+    local origin = myHead and myHead.Position or cam.CFrame.Position
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and plr.Character then
+            local head = plr.Character:FindFirstChild("Head")
+            local hum  = plr.Character:FindFirstChild("Humanoid")
+            local root = plr.Character:FindFirstChild("HumanoidRootPart")
+            if head and hum and hum.Health > 0 and root then
+                local pos, vis = cam:WorldToViewportPoint(head.Position)
+                if vis then
+                    local dist = (Vector2.new(pos.X, pos.Y) - center).Magnitude
+                    if dist <= fovRadius and not isPlayerExcluded(plr.Name) then
+                        if dist < bestAnyDist then bestAnyDist = dist; bestAny = plr end
+                        if dist < bestClearDist and not isBehindWall(origin, head.Position, plr.Character) then
+                            bestClearDist = dist; bestClear = plr
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return bestClear or bestAny
+end
+
+-- ══════════════════════════════════════════════════════════════
+--  FOV CIRCLE
+-- ══════════════════════════════════════════════════════════════
+local fovCircle
+if not isMobile then
+    fovCircle = Drawing.new("Circle")
+    fovCircle.Color = Color3.fromRGB(255, 255, 255)
+    fovCircle.Thickness = 2
+    fovCircle.NumSides = 64
+    fovCircle.Filled = false
+    fovCircle.Transparency = 0.4
+    fovCircle.Radius = fovRadius
+    fovCircle.Visible = false
+else
+    local fovGui = Instance.new("ScreenGui")
+    fovGui.Name = "MobileFOV"; fovGui.ResetOnSpawn = false; fovGui.IgnoreGuiInset = true
+    pcall(function() fovGui.ScreenInsets = Enum.ScreenInsets.None end)
+    fovGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+    fovCircle = Instance.new("Frame")
+    fovCircle.Size = UDim2.fromOffset(fovRadius*2, fovRadius*2)
+    fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+    fovCircle.Position = UDim2.fromScale(0.5, 0.5)
+    fovCircle.BackgroundTransparency = 1
+    Instance.new("UICorner", fovCircle).CornerRadius = UDim.new(1, 0)
+    local stroke = Instance.new("UIStroke", fovCircle)
+    stroke.Color = Color3.fromRGB(255,255,255); stroke.Thickness = 2; stroke.Transparency = 0.3
+    fovCircle.Parent = fovGui
+end
+
+-- Red Line Lock: se dibuja en un lienzo propio a pantalla completa, con las
+-- mismas coordenadas que usa la cámara, para que no se desplace en móvil ni en PC.
+local function getOverlayParent()
+    local parent
+    pcall(function() if gethui then parent = gethui() end end)
+    if not parent then
+        pcall(function()
+            local core = game:GetService("CoreGui")
+            local probe = Instance.new("Folder")
+            probe.Parent = core
+            probe:Destroy()
+            parent = core
+        end)
+    end
+    return parent or LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local lockGui = Instance.new("ScreenGui")
+lockGui.Name = "RickHub_LockLine"
+lockGui.ResetOnSpawn = false
+lockGui.IgnoreGuiInset = true
+lockGui.DisplayOrder = 9999
+pcall(function() lockGui.ScreenInsets = Enum.ScreenInsets.None end)
+pcall(function() lockGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling end)
+lockGui.Parent = getOverlayParent()
+
+local function newLockSegment(color, thickness)
+    local seg = Instance.new("Frame")
+    seg.AnchorPoint = Vector2.new(0.5, 0.5)
+    seg.BorderSizePixel = 0
+    seg.BackgroundColor3 = color
+    seg.Size = UDim2.fromOffset(0, thickness)
+    seg.Visible = false
+    seg.Active = false
+    seg.Parent = lockGui
+    return seg
+end
+
+local LOCK_LINE_THICKNESS = 2
+local redLine = newLockSegment(Color3.fromRGB(255, 50, 50), LOCK_LINE_THICKNESS)
+local tracerLines = {}
+for i = 1, 4 do
+    tracerLines[i] = newLockSegment(Color3.fromRGB(255, 255, 255), LOCK_LINE_THICKNESS)
+end
+
+-- Coloca un segmento entre dos puntos de pantalla (x1,y1) -> (x2,y2).
+local function setLockSegment(seg, x1, y1, x2, y2)
+    local dx, dy = x2 - x1, y2 - y1
+    local len = math.sqrt(dx * dx + dy * dy)
+    if len ~= len or len == math.huge or len < 0.5 then
+        seg.Visible = false
+        return
+    end
+    seg.Position = UDim2.fromOffset((x1 + x2) / 2, (y1 + y2) / 2)
+    seg.Size = UDim2.fromOffset(len, LOCK_LINE_THICKNESS)
+    seg.Rotation = math.deg(math.atan2(dy, dx))
+    seg.Visible = true
+end
+
+local function hideTracers()
+    for i = 1, 4 do tracerLines[i].Visible = false end
+    redLine.Visible = false
+end
+
+-- ══════════════════════════════════════════════════════════════
+--  SILENT AIM HOOK
+-- ══════════════════════════════════════════════════════════════
+local SendRemote = Remotes:WaitForChild("Send")
+local originalFireServer
+pcall(function()
+    originalFireServer = hookfunction(SendRemote.FireServer, function(self, ...)
+        if self ~= SendRemote then return originalFireServer(self, ...) end
+        local args = { ... }
+        local shotTarget = nil
+        if silentAimEnabled and args[2] == "shoot_gun" then
+            -- Objetivo calculado en el momento exacto del disparo.
+            local okTarget, fresh = pcall(getClosestTarget)
+            shotTarget = (okTarget and fresh) or aimTarget
+        end
+        if shotTarget and shotTarget.Character then
+            local head = shotTarget.Character:FindFirstChild("Head")
+            local root = shotTarget.Character:FindFirstChild("HumanoidRootPart")
+            local hum  = shotTarget.Character:FindFirstChild("Humanoid")
+            if head and root and hum and hum.Health > 0 then
+                local aimPos = predictPosition(head, root)
+                local myHead = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Head")
+                local originPos = myHead and myHead.Position or Camera.CFrame.Position
+                local function isShotgun()
+                    if not Character then return false end
+                    for _, tool in ipairs(Character:GetChildren()) do
+                        if tool:IsA("Tool") then
+                            local ammo = tool:GetAttribute("AmmoType")
+                            if ammo == "shotgun" or ammo == "shootgun" then return true end
+                        end
+                    end
+                    return false
+                end
+                if isShotgun() then
+                    args[4] = CFrame.new(originPos, aimPos)
+                    local pellets = {}
+                    for i = 1, 6 do
+                        local spread = Vector3.new(math.random(-2,2)*0.03, math.random(-2,2)*0.03, math.random(-2,2)*0.03)
+                        table.insert(pellets, { [1] = { Instance = head, Normal = Vector3.new(0,1,0), Position = aimPos + spread }})
+                    end
+                    args[5] = pellets
+                else
+                    args[4] = CFrame.new(originPos, aimPos)
+                    args[5] = { [1] = { [1] = { Instance = head, Normal = Vector3.new(0,1,0), Position = aimPos }}}
+                end
+            end
+        end
+        return originalFireServer(self, unpack(args))
+    end)
+end)
+
+-- ══════════════════════════════════════════════════════════════
+--  BUMP AURA
+-- ══════════════════════════════════════════════════════════════
+local BUMP_RANGE = 18
+local BUMP_SPEED = 55
+local BUMP_LIFT  = 28
+
+local function bumpVehicles()
+    if not bumpAuraEnabled then return end
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+    local vehicles = Workspace:FindFirstChild("Vehicles"); if not vehicles then return end
+    -- No empujar el vehículo en el que vas sentado.
+    local myVehicle
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local seat = hum and hum.SeatPart
+    if seat then myVehicle = seat:FindFirstAncestorWhichIsA("Model") end
+    for _, vehicle in ipairs(vehicles:GetChildren()) do
+        if vehicle:IsA("Model") and vehicle ~= myVehicle and not (seat and seat:IsDescendantOf(vehicle)) then
+            local primary = vehicle.PrimaryPart or vehicle:FindFirstChild("Chassis") or vehicle:FindFirstChild("HumanoidRootPart") or vehicle:FindFirstChildWhichIsA("BasePart", true)
+            if primary and primary:IsA("BasePart") and not primary.Anchored then
+                local offset = primary.Position - root.Position
+                local dist = offset.Magnitude
+                if dist < BUMP_RANGE and dist > 0.1 then
+                    local flat = Vector3.new(offset.X, 0, offset.Z)
+                    local dir = flat.Magnitude > 0.05 and flat.Unit or root.CFrame.LookVector
+                    -- Impulso proporcional a la masa: empuja igual a coches ligeros y pesados.
+                    local mass = primary.AssemblyMass
+                    pcall(function()
+                        primary:ApplyImpulse((dir * BUMP_SPEED + Vector3.new(0, BUMP_LIFT, 0)) * mass)
+                    end)
+                end
+            end
+        end
+    end
+end
+
+-- ══════════════════════════════════════════════════════════════
+--  ESP HACKERS
+-- ══════════════════════════════════════════════════════════════
+local hackerESPs   = {}
+local lastPositions = {}
+local flagCounter  = {}
+
+local function createHackerESP(player)
+    if hackerESPs[player] then return end
+    local char = player.Character
+    local head = char and char:FindFirstChild("Head"); if not head then return end
+    local bill = Instance.new("BillboardGui")
+    bill.Name = "HackerESP"; bill.Size = UDim2.new(0,100,0,30)
+    bill.AlwaysOnTop = true; bill.Adornee = head; bill.StudsOffset = Vector3.new(0,2.5,0)
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(1,0,1,0); frame.BackgroundColor3 = Color3.fromRGB(0,0,0)
+    frame.BackgroundTransparency = 0.4; frame.BorderSizePixel = 0
+    Instance.new("UICorner", frame).CornerRadius = UDim.new(0,6)
+    local text = Instance.new("TextLabel")
+    text.Size = UDim2.new(1,0,1,0); text.BackgroundTransparency = 1
+    text.Text = "HACKER"; text.TextColor3 = Color3.fromRGB(255,50,50)
+    text.TextScaled = true; text.Font = Enum.Font.GothamBold
+    text.TextStrokeTransparency = 0.5; text.TextStrokeColor3 = Color3.fromRGB(0,0,0)
+    text.Parent = frame; frame.Parent = bill; bill.Parent = head
+    hackerESPs[player] = bill
+end
+
+local function removeHackerESP(player)
+    if hackerESPs[player] then hackerESPs[player]:Destroy(); hackerESPs[player] = nil end
+end
+
+local VELOCITY_LIMIT = 200
+local DETECT_FRAMES  = 5
+
+Players.PlayerRemoving:Connect(function(player)
+    removeHackerESP(player); lastPositions[player] = nil; flagCounter[player] = nil
+end)
+
+-- ══════════════════════════════════════════════════════════════
+--  ESP DE JUGADORES
+-- ══════════════════════════════════════════════════════════════
+local ESP = {}
+local PlayerChams = {}
+
+local function hidePlayerESP(data)
+    if not data then return end
+    data.Name.Visible = false
+    data.Info.Visible = false
+    data.HpBar.Visible = false
+    data.HpBg.Visible = false
+    data.HealthText.Visible = false
+end
+
+local chamsFolder
+local function getChamsFolder()
+    if chamsFolder and chamsFolder.Parent then return chamsFolder end
+    chamsFolder = Instance.new("Folder")
+    chamsFolder.Name = "RickHub_Chams"
+    local parent
+    pcall(function() if gethui then parent = gethui() end end)
+    if not parent then
+        pcall(function()
+            local core = game:GetService("CoreGui")
+            chamsFolder.Parent = core
+            parent = core
+        end)
+    end
+    chamsFolder.Parent = parent or PlayerGui
+    return chamsFolder
+end
+
+local function removePlayerChams(player)
+    local highlight = PlayerChams[player]
+    if highlight then pcall(function() highlight:Destroy() end) end
+    PlayerChams[player] = nil
+end
+
+local function getHealthColor(humanoid)
+    local pct = math.clamp(humanoid.Health / math.max(humanoid.MaxHealth, 1), 0, 1)
+    return Color3.fromRGB(math.floor(255 * (1 - pct)), math.floor(255 * pct), 60)
+end
+
+-- Chams 100% locales: no modifican al jugador ni llaman a ningún remote.
+local function updatePlayerChams(player, char, humanoid)
+    if not chamsESPEnabled or player == LocalPlayer or humanoid.Health <= 0 then
+        removePlayerChams(player)
+        return
+    end
+
+    local highlight = PlayerChams[player]
+    if highlight and (highlight.Adornee ~= char or not highlight.Parent) then
+        removePlayerChams(player)
+        highlight = nil
+    end
+    if not highlight then
+        highlight = Instance.new("Highlight")
+        highlight.Name = "RickHub_PlayerChams"
+        highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        highlight.FillTransparency = 0.68
+        highlight.OutlineTransparency = 0.05
+        highlight.Adornee = char
+        highlight.Parent = getChamsFolder()
+        PlayerChams[player] = highlight
+    end
+
+    local color = getHealthColor(humanoid)
+    highlight.FillColor = color
+    highlight.OutlineColor = color
+    highlight.Enabled = true
+end
+
+local function createESP(player)
+    if player == LocalPlayer then return end
+    local name = Drawing.new("Text")
+    name.Size = 12; name.Center = true; name.Outline = true
+    name.Color = Color3.new(1,1,1); name.Visible = false; name.Font = 3
+    local info = Drawing.new("Text")
+    info.Size = 11; info.Center = true; info.Outline = true
+    info.Color = Color3.new(1,1,1); info.Visible = false; info.Font = 3
+    local healthText = Drawing.new("Text")
+    healthText.Size = 11; healthText.Center = true; healthText.Outline = true
+    healthText.Color = Color3.new(1,1,1); healthText.Visible = false; healthText.Font = 3
+    local hpBar = Drawing.new("Square")
+    hpBar.Filled = true; hpBar.Transparency = 1; hpBar.Visible = false
+    local hpBg = Drawing.new("Square")
+    hpBg.Filled = true; hpBg.Thickness = 1
+    hpBg.Color = Color3.fromRGB(15,15,15); hpBg.Transparency = 0.65; hpBg.Visible = false
+    ESP[player] = { Name = name, Info = info, HealthText = healthText, HpBar = hpBar, HpBg = hpBg }
+end
+
+for _, p in pairs(Players:GetPlayers()) do createESP(p) end
+Players.PlayerAdded:Connect(createESP)
+Players.PlayerRemoving:Connect(function(player)
+    local data = ESP[player]
+    if data then
+        data.Name:Remove()
+        data.Info:Remove()
+        data.HealthText:Remove()
+        data.HpBar:Remove()
+        data.HpBg:Remove()
+        ESP[player] = nil
+    end
+    removePlayerChams(player)
+end)
+
+-- ══════════════════════════════════════════════════════════════
+--  DROPPED ITEMS ESP
+-- ══════════════════════════════════════════════════════════════
+local _itemRarityCache = {}
+local function _buildRarityCache()
+    _itemRarityCache = {}
+    for _, folder in ipairs(Items:GetChildren()) do
+        if folder:IsA("Folder") then
+            for _, item in ipairs(folder:GetChildren()) do
+                _itemRarityCache[item.Name] = item:GetAttribute("RarityName") or "Common"
+            end
+        end
+    end
+end
+_buildRarityCache()
+
+local function getRarityColorForDrop(model)
+    if model.Name == "Money" then return Color3.fromRGB(0,255,0) end
+    local rarity = _itemRarityCache[model.Name]
+    if not rarity then return Color3.fromRGB(255,255,255) end
+    return RarityColors[rarity] or Color3.fromRGB(255,255,255)
+end
+
+local function cleanupItemDrawings()
+    for model, data in pairs(itemDrawings) do
+        if not model or not model.Parent then
+            pcall(function() data.circle:Remove() end)
+            pcall(function() data.innerCircle:Remove() end)
+            pcall(function() data.name:Remove() end)
+            pcall(function() data.amount:Remove() end)
+            if data.highlight then data.highlight:Destroy() end
+            itemDrawings[model] = nil
+        end
+    end
+end
+
+-- ══════════════════════════════════════════════════════════════
+--  ANTI RAGDOLL / SKIP CRATE
+-- ══════════════════════════════════════════════════════════════
+local function antiRagdollLoop()
+    while antiRagdollEnabled do
+        task.wait(0.15)
+        pcall(function()
+            local RagdollModule = require(ReplicatedStorage.Modules.Game.Ragdoll)
+            if RagdollModule.is_ragdolling.get() then
+                RagdollModule.is_ragdolling.set(false)
+                Send.send("end_ragdoll_early")
+                Send.send("clear_ragdoll")
+            end
+        end)
+    end
+end
+
+task.spawn(function()
+    while true do
+        task.wait(0.15)
+        if skipCrateEnabled and CrateController then
+            pcall(function()
+                for _, crate in pairs(CrateController.class.objects) do
+                    crate.states.open.set(true)
+                    CrateController.skipping.set(true)
+                end
+            end)
+        end
+    end
+end)
+
+-- ══════════════════════════════════════════════════════════════
+--  GUN MODS / MELEE AURA / AUTO ATTACK
+-- ══════════════════════════════════════════════════════════════
+local GunItems = Items:WaitForChild("gun")
+getgenv().FireRateValue = 1000
+getgenv().AccuracyValue = 1
+getgenv().RecoilValue   = 0
+getgenv().Durability    = 999999999
+getgenv().AutoValue     = true
+getgenv().GunModsAutoApply = false
+
+local function isGunTool(tool)
+    if not tool or not tool:IsA("Tool") then return false end
+    return GunItems:FindFirstChild(tool.Name) ~= nil or tool.Name:match("Gun") or tool:FindFirstChild("Handle")
+end
+
+local function applyGodGun(tool)
+    if not tool or not isGunTool(tool) then return end
+    pcall(function()
+        tool:SetAttribute("fire_rate", getgenv().FireRateValue)
+        tool:SetAttribute("accuracy",  getgenv().AccuracyValue)
+        tool:SetAttribute("Recoil",    getgenv().RecoilValue)
+        tool:SetAttribute("Durability",getgenv().Durability)
+        tool:SetAttribute("automatic", getgenv().AutoValue)
+    end)
+end
+
+task.spawn(function()
+    while true do
+        task.wait(0.5)
+        if getgenv().GunModsAutoApply then
+            if Character then
+                for _, tool in ipairs(Character:GetChildren()) do
+                    if tool:IsA("Tool") and isGunTool(tool) then pcall(applyGodGun, tool) end
+                end
+            end
+            for _, tool in ipairs(Backpack:GetChildren()) do
+                if tool:IsA("Tool") and isGunTool(tool) then pcall(applyGodGun, tool) end
+            end
+        end
+    end
+end)
+
+local meleeNames = {}
+for _, tool in ipairs(MeleeItems:GetChildren()) do table.insert(meleeNames, tool.Name) end
+
+local function isMeleeByName(tool)
+    if not tool:IsA("Tool") then return false end
+    if tool.Name == "Fists" then return true end
+    for _, name in ipairs(meleeNames) do if tool.Name == name then return true end end
+    return false
+end
+
+local function modifyFists(tool, enable)
+    if not tool then return end
+    local attrs = tool:GetAttributes()
+    local keys = {}
+    for k in pairs(attrs) do table.insert(keys, k) end
+    table.sort(keys)
+    if #keys >= 7 then
+        local rangeKey = keys[6]; local dmgKey = keys[7]
+        if enable then
+            if originalAttribs[rangeKey] == nil then originalAttribs[rangeKey] = tool:GetAttribute(rangeKey) end
+            if originalAttribs[dmgKey]   == nil then originalAttribs[dmgKey]   = tool:GetAttribute(dmgKey) end
+            tool:SetAttribute(rangeKey, 360); tool:SetAttribute(dmgKey, 20)
+        else
+            if originalAttribs[rangeKey] then tool:SetAttribute(rangeKey, originalAttribs[rangeKey]) end
+            if originalAttribs[dmgKey]   then tool:SetAttribute(dmgKey,   originalAttribs[dmgKey]) end
+        end
+    end
+end
+
+local function checkAndModifyFists()
+    if Character then
+        for _, tool in ipairs(Character:GetChildren()) do if isMeleeByName(tool) then modifyFists(tool, meleeAuraEnabled) end end
+    end
+    for _, tool in ipairs(Backpack:GetChildren()) do if isMeleeByName(tool) then modifyFists(tool, meleeAuraEnabled) end end
+end
+
+local function getPlayersInRange(range)
+    local result = {}
+    if not Character or not Character.PrimaryPart then return result end
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer and player.Character and player.Character.PrimaryPart then
+            local dist = (player.Character.PrimaryPart.Position - Character.PrimaryPart.Position).Magnitude
+            if dist <= range then table.insert(result, player) end
+        end
+    end
+    return result
+end
+
+local function getActiveTool()
+    if Character then for _, v in ipairs(Character:GetChildren()) do if v:IsA("Tool") then return v end end end
+    for _, v in ipairs(Backpack:GetChildren()) do if v:IsA("Tool") then return v end end
+    return nil
+end
+
+local function isMeleeToolCheck(tool)
+    if not tool then return false end
+    if tool.Name == "Fists" then return true end
+    local meleeFolder = ReplicatedStorage:WaitForChild("Items"):WaitForChild("melee")
+    local throwableFolder = ReplicatedStorage:WaitForChild("Items"):WaitForChild("throwable")
+    return meleeFolder:FindFirstChild(tool.Name) and not throwableFolder:FindFirstChild(tool.Name)
+end
+
+local function attackNearby()
+    if not SendRemote then return end
+    local myChar = LocalPlayer.Character
+    if not myChar or not myChar.PrimaryPart then return end
+    local tool = getActiveTool()
+    if not tool or not isMeleeToolCheck(tool) then return end
+    if tool.Parent ~= myChar then return end
+    local nearby = getPlayersInRange(20)
+    if #nearby == 0 then return end
+    local myPos = myChar.PrimaryPart.Position
+    local targets, positions = {}, {}
+    for _, player in pairs(nearby) do
+        local head = player.Character:FindFirstChild("Head")
+        local root = player.Character.PrimaryPart
+        if head and root then
+            local aimPos = predictPosition(head, root)
+            table.insert(targets, player); table.insert(positions, aimPos)
+        end
+    end
+    if #targets == 0 then return end
+    local lookAt = CFrame.lookAt(myPos, positions[1])
+    pcall(function() Send.send("melee_attack", tool, targets, lookAt, 0.75) end)
+end
+
+local autoAttackRunning = false
+local function startAutoAttack()
+    if autoAttackRunning then return end
+    autoAttackRunning = true
+    task.spawn(function()
+        while autoAttackRunning do
+            task.wait(0.4)
+            if autoAttackEnabled and LocalPlayer.Character and LocalPlayer.Character.PrimaryPart then
+                pcall(attackNearby)
+            end
+        end
+    end)
+end
+startAutoAttack()
+
+-- ══════════════════════════════════════════════════════════════
+--  SPECTATE
+-- ══════════════════════════════════════════════════════════════
+function startSpectate()
+    if spectateConn then pcall(function() spectateConn:Disconnect() end); spectateConn = nil end
+    if not spectateTarget or spectateTarget == "" then return end
+    local targetPlayer = Players:FindFirstChild(spectateTarget)
+    if not targetPlayer then return end
+    spectateConn = RunService.RenderStepped:Connect(function()
+        if not spectateEnabled or not spectateTarget then
+            if spectateConn then spectateConn:Disconnect(); spectateConn = nil end
+            return
+        end
+        local tp = Players:FindFirstChild(spectateTarget)
+        if tp and tp.Character then
+            local hum = tp.Character:FindFirstChildOfClass("Humanoid")
+            if hum then Camera.CameraSubject = hum; Camera.CameraType = Enum.CameraType.Custom end
+        end
+    end)
+end
+
+function stopSpectate()
+    if spectateConn then pcall(function() spectateConn:Disconnect() end); spectateConn = nil end
+    spectateTarget = nil
+    pcall(function()
+        Camera.CameraType = Enum.CameraType.Custom
+        local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+        if hum then Camera.CameraSubject = hum end
+    end)
+end
+
+-- ══════════════════════════════════════════════════════════════
+--  HIDE NAME
+-- ══════════════════════════════════════════════════════════════
+local function applyHideNameToCharacter(char)
+    if not char then return end
+    task.wait(0.2)
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if root then
+        local billboard = root:FindFirstChild("CharacterBillboardGui")
+        if billboard then
+            local nameLabel = billboard:FindFirstChild("PlayerName")
+            if nameLabel and nameLabel:IsA("TextLabel") then
+                nameLabel.Visible = not hideNameEnabled
+            end
+        end
+    end
+end
+
+local function applyHideNameToCurrent()
+    local char = LocalPlayer.Character
+    if char then applyHideNameToCharacter(char) end
+end
+
+-- Vuelve a ocultar el nombre al reaparecer.
+LocalPlayer.CharacterAdded:Connect(function(newChar)
+    if hideNameEnabled then
+        task.spawn(function()
+            newChar:WaitForChild("HumanoidRootPart", 10)
+            applyHideNameToCharacter(newChar)
+        end)
+    end
+end)
+
+-- ══════════════════════════════════════════════════════════════
+--  MOVEMENT
+-- ══════════════════════════════════════════════════════════════
+local function setupHighJump(char)
+    if not jumpPowerEnabled then return end
+    local humanoid = char:WaitForChild("Humanoid")
+    humanoid.UseJumpPower = true; humanoid.JumpPower = 55
+    local conn = UserInputService.JumpRequest:Connect(function()
+        if not jumpPowerEnabled then return end
+        humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+    end)
+    return conn
+end
+local jumpConn_HJ
+LocalPlayer.CharacterAdded:Connect(function(char)
+    if jumpPowerEnabled then
+        if jumpConn_HJ then pcall(function() jumpConn_HJ:Disconnect() end) end
+        jumpConn_HJ = setupHighJump(char)
+    end
+end)
+
+local staminaLoopRunning = false
+local sprintBar = nil
+local originalSprintUpdate = nil
+local sprintModuleRef = nil
+local originalConsume = nil      -- función original del juego
+local consumeHookMode = nil      -- "hook" | "table"
+
+-- Guarda los números (estamina) antes de que el juego los gaste y los devuelve después.
+local function snapshotNumbers(fn)
+    local snap = { ups = {}, tables = {} }
+    for index = 1, 40 do
+        local ok, value = pcall(getupvalue, fn, index)
+        if not ok or value == nil then break end
+        if type(value) == "number" then
+            snap.ups[index] = value
+        elseif type(value) == "table" then
+            local fields = {}
+            local okIter = pcall(function()
+                for k, v in pairs(value) do
+                    if type(v) == "number" then fields[k] = v end
+                end
+            end)
+            if okIter and next(fields) ~= nil then snap.tables[value] = fields end
+        end
+    end
+    return snap
+end
+
+local function restoreNumbers(fn, snap)
+    -- Solo se devuelve lo que bajó (la estamina); lo demás se deja como lo dejó el juego.
+    for index, value in pairs(snap.ups) do
+        local ok, now = pcall(getupvalue, fn, index)
+        if ok and type(now) == "number" and now < value then
+            pcall(setupvalue, fn, index, value)
+        end
+    end
+    for tbl, fields in pairs(snap.tables) do
+        for k, v in pairs(fields) do
+            pcall(function()
+                local now = tbl[k]
+                if type(now) == "number" and now < v then tbl[k] = v end
+            end)
+        end
+    end
+end
+
+local function noDrainConsume(...)
+    local original = originalConsume
+    if not original then return end
+    if not infiniteStaminaEnabled then return original(...) end
+    local okSnap, snap = pcall(snapshotNumbers, original)
+    local results = table.pack(original(...))
+    if okSnap and snap then pcall(restoreNumbers, original, snap) end
+    return table.unpack(results, 1, results.n)
+end
+
+local function restoreStamina()
+    if sprintBar and originalSprintUpdate then
+        pcall(function() sprintBar.update = originalSprintUpdate end)
+    end
+    sprintBar = nil
+    originalSprintUpdate = nil
+    -- El gancho de consumo se queda puesto pero inactivo: con el botón apagado
+    -- llama directamente a la función original del juego.
+    if consumeHookMode == "table" and sprintModuleRef and originalConsume then
+        pcall(function() sprintModuleRef.consume_stamina = originalConsume end)
+        consumeHookMode = nil
+        originalConsume = nil
+    end
+end
+
+local function findAndHookStamina()
+    if not sprintModuleRef then
+        local ok, SprintModule = pcall(function()
+            return require(ReplicatedStorage.Modules.Game.Sprint)
+        end)
+        if not ok or type(SprintModule) ~= "table" or type(SprintModule.consume_stamina) ~= "function" then
+            return false
+        end
+        sprintModuleRef = SprintModule
+    end
+
+    -- 1) Que la estamina no se gaste.
+    if not originalConsume then
+        local current = sprintModuleRef.consume_stamina
+        local hooked = false
+        if type(hookfunction) == "function" then
+            local ok, orig = pcall(hookfunction, current, noDrainConsume)
+            if ok and type(orig) == "function" then
+                originalConsume = orig
+                consumeHookMode = "hook"
+                hooked = true
+            end
+        end
+        if not hooked then
+            originalConsume = current
+            local ok = pcall(function() sprintModuleRef.consume_stamina = noDrainConsume end)
+            if ok then consumeHookMode = "table" else originalConsume = nil end
+        end
+    end
+
+    -- 2) Que la barra se quede llena.
+    if sprintBar and originalSprintUpdate then return true end
+    local source = originalConsume or sprintModuleRef.consume_stamina
+    for index = 1, 40 do
+        local success, value = pcall(getupvalue, source, index)
+        if not success or value == nil then break end
+        if typeof(value) == "table" and typeof(value.sprint_bar) == "table" then
+            local candidate = value.sprint_bar
+            if type(candidate.update) == "function" then
+                sprintBar = candidate
+                originalSprintUpdate = candidate.update
+                sprintBar.update = function(getter, ...)
+                    if infiniteStaminaEnabled and type(getter) == "function" then
+                        return originalSprintUpdate(function() return 1 end, ...)
+                    end
+                    return originalSprintUpdate(getter, ...)
+                end
+                return true
+            end
+        end
+    end
+    return originalConsume ~= nil
+end
+
+local function setupStamina()
+    if staminaLoopRunning then return end
+    staminaLoopRunning = true
+    task.spawn(function()
+        while infiniteStaminaEnabled do
+            pcall(findAndHookStamina)
+            task.wait(0.5)
+        end
+        restoreStamina()
+        staminaLoopRunning = false
+    end)
+end
+
+-- ══════════════════════════════════════════════════════════════
+--  INVENTORY ESP
+-- ══════════════════════════════════════════════════════════════
+local function registerItems(folder)
+    if not folder then return end
+    for _, tool in ipairs(folder:GetChildren()) do
+        if tool:IsA("Tool") then
+            local handle      = tool:FindFirstChild("Handle")
+            local displayName = tool:GetAttribute("DisplayName") or tool.Name
+            local itemId      = tool:GetAttribute("ItemId") or tool:GetAttribute("Id") or tool.Name
+            local rarity      = tool:GetAttribute("RarityName") or "Common"
+            local imageId     = tool:GetAttribute("ImageId") or "rbxassetid://7072725737"
+            local key
+            if handle then
+                local mesh = handle:FindFirstChildOfClass("SpecialMesh")
+                if mesh and mesh.MeshId ~= "" then
+                    key = mesh.MeshId .. (mesh.TextureId or "") .. "_RARITY_" .. rarity
+                elseif handle:IsA("MeshPart") and handle.MeshId ~= "" then
+                    key = handle.MeshId .. (handle.TextureID or "") .. "_RARITY_" .. rarity
+                end
+            end
+            if not key and itemId and itemId ~= "" and itemId ~= tool.Name then
+                key = "ITEMID_" .. itemId .. "_RARITY_" .. rarity
+            end
+            if not key then
+                key = "NAME_" .. displayName .. "_" .. tool.Name .. "_RARITY_" .. rarity
+            end
+            WeaponRegistry[key] = { Name = displayName, Rarity = rarity, ImageId = imageId, ToolName = tool.Name }
+        end
+    end
+end
+
+local function getItemKey(tool)
+    local handle      = tool:FindFirstChild("Handle")
+    local displayName = tool:GetAttribute("DisplayName") or tool.Name
+    local itemId      = tool:GetAttribute("ItemId") or tool:GetAttribute("Id") or tool.Name
+    local rarity      = tool:GetAttribute("RarityName") or "Common"
+    if handle then
+        local mesh = handle:FindFirstChildOfClass("SpecialMesh")
+        if mesh and mesh.MeshId ~= "" then return mesh.MeshId .. (mesh.TextureId or "") .. "_RARITY_" .. rarity end
+        if handle:IsA("MeshPart") and handle.MeshId ~= "" then return handle.MeshId .. (handle.TextureID or "") .. "_RARITY_" .. rarity end
+    end
+    if itemId and itemId ~= "" and itemId ~= tool.Name then return "ITEMID_" .. itemId .. "_RARITY_" .. rarity end
+    return "NAME_" .. displayName .. "_" .. tool.Name .. "_RARITY_" .. rarity
+end
+
+local function getWeaponInfo(tool)
+    if not tool or not tool:IsA("Tool") then return nil end
+    return WeaponRegistry[getItemKey(tool)]
+end
+
+local function createBillboardForPlayer(player)
+    if not inventoryESPEnabled or player == LocalPlayer then return end
+    local char = player.Character
+    if not char then return end
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+    if PlayerBillboards[player] then
+        PlayerBillboards[player]:Destroy()
+        PlayerBillboards[player] = nil
+    end
+    local gui = Instance.new("BillboardGui")
+    gui.Adornee     = root
+    gui.Size        = UDim2.new(0, 90, 0, 20)
+    gui.StudsOffset = Vector3.new(0, -5, 0)
+    gui.AlwaysOnTop = true
+    gui.Parent      = char
+    local layout = Instance.new("UIListLayout", gui)
+    layout.FillDirection       = Enum.FillDirection.Horizontal
+    layout.SortOrder           = Enum.SortOrder.LayoutOrder
+    layout.Padding             = UDim.new(0, 5)
+    layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    local tools = {}
+    for _, bag in ipairs({ "Backpack", "StarterGear", "StarterPack" }) do
+        local b = player:FindFirstChild(bag)
+        if b then
+            for _, t in ipairs(b:GetChildren()) do
+                if t:IsA("Tool") and t.Name ~= "Fists" then table.insert(tools, t) end
+            end
+        end
+    end
+    for _, t in ipairs(char:GetChildren()) do
+        if t:IsA("Tool") and t.Name ~= "Fists" then table.insert(tools, t) end
+    end
+    for _, tool in ipairs(tools) do
+        local info = getWeaponInfo(tool)
+        if info then
+            local img = Instance.new("ImageLabel", gui)
+            img.Size                   = UDim2.new(0, 20, 0, 20)
+            img.BackgroundTransparency = 0.1
+            img.Image                  = info.ImageId
+            img.BackgroundColor3       = Color3.fromRGB(240, 248, 255)
+            Instance.new("UICorner", img).CornerRadius = UDim.new(0, 10)
+            local stroke = Instance.new("UIStroke", img)
+            stroke.Color     = RarityColors[info.Rarity] or Color3.new(1, 1, 1)
+            stroke.Thickness = 2
+        end
+    end
+    PlayerBillboards[player] = gui
+end
+
+Players.PlayerAdded:Connect(function(player)
+    player.CharacterAdded:Connect(function()
+        if inventoryESPEnabled then
+            task.wait(0.2)
+            createBillboardForPlayer(player)
+        end
+    end)
+end)
+Players.PlayerRemoving:Connect(function(player)
+    if PlayerBillboards[player] then
+        PlayerBillboards[player]:Destroy()
+        PlayerBillboards[player] = nil
+    end
+end)
+
+local inventoryConn
+local _inventoryWatchers = {}
+for _, folder in ipairs({ "gun", "melee", "throwable", "consumable", "farming", "misc", "rod", "fish" }) do
+    registerItems(Items[folder])
+end
+
+-- ══════════════════════════════════════════════════════════════
+--  LOOP UNIFICADO - HEARTBEAT
+-- ══════════════════════════════════════════════════════════════
+local _hbFrame      = 0
+local _bumpTimer    = 0
+local _antiLockTimer = 0
+local _antiLockFake = Vector3.new(0, 0, 60)
+local _antiLockRoot, _antiLockReal = nil, nil
+
+RunService.Stepped:Connect(function()
+    if _antiLockRoot and _antiLockReal then
+        if _antiLockRoot.Parent then _antiLockRoot.AssemblyLinearVelocity = _antiLockReal end
+        _antiLockRoot, _antiLockReal = nil, nil
+    end
+end)
+
+RunService.Heartbeat:Connect(function(dt)
+    _hbFrame      = _hbFrame + 1
+    _bumpTimer    = _bumpTimer + dt
+    _antiLockTimer = _antiLockTimer + dt
+
+    -- Posición history para predicción
+    if silentAimEnabled or autoAttackEnabled then
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player ~= LocalPlayer and player.Character then
+                local root = player.Character:FindFirstChild("HumanoidRootPart")
+                local hum  = player.Character:FindFirstChild("Humanoid")
+                if root and hum and hum.Health > 0 then
+                    positionHistory[player] = positionHistory[player] or {}
+                    local hist = positionHistory[player]
+                    hist[#hist+1] = { time = os.clock(), pos = root.Position }
+                    if #hist > HISTORY_SIZE then table.remove(hist, 1) end
+                else
+                    positionHistory[player] = nil
+                end
+            end
+        end
+    end
+
+    -- Melee Aura
+    if meleeAuraEnabled then checkAndModifyFists() end
+
+    -- Anti Lock: tras la física se publica una velocidad falsa y cambiante;
+    -- antes de la física siguiente (Stepped) se devuelve la real, así tu
+    -- movimiento no cambia pero la predicción de otros falla.
+    if antiLockEnabled then
+        local char = LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local hum  = char and char:FindFirstChildOfClass("Humanoid")
+        if root and hum and hum.Health > 0 and not hum.SeatPart then
+            if _antiLockTimer >= 0.12 then
+                _antiLockTimer = 0
+                local angle = math.random() * math.pi * 2
+                local speed = math.random(45, 90)
+                _antiLockFake = Vector3.new(math.cos(angle) * speed, math.random(-12, 12), math.sin(angle) * speed)
+            end
+            _antiLockRoot = root
+            _antiLockReal = root.AssemblyLinearVelocity
+            root.AssemblyLinearVelocity = _antiLockFake
+        end
+    end
+
+    -- Bump Aura (~10 Hz)
+    if _bumpTimer >= 0.1 then
+        _bumpTimer = 0
+        if bumpAuraEnabled then bumpVehicles() end
+    end
+end)
+
+-- ══════════════════════════════════════════════════════════════
+--  LOOP UNIFICADO - RENDERSTEPPED
+-- ══════════════════════════════════════════════════════════════
+local _rsFrame      = 0
+local _cachedTarget = nil
+local espWasActive  = false
+
+RunService.RenderStepped:Connect(function()
+    _rsFrame = _rsFrame + 1
+
+    _cachedTarget = silentAimEnabled and getClosestTarget() or nil
+    aimTarget = _cachedTarget
+    if fovCircle then
+        if isMobile then
+            fovCircle.Visible = silentAimEnabled
+            fovCircle.Size = UDim2.fromOffset(fovRadius*2, fovRadius*2)
+        else
+            fovCircle.Visible = silentAimEnabled
+            if silentAimEnabled then
+                fovCircle.Position = Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2)
+                fovCircle.Radius = fovRadius
+            end
+        end
+    end
+    -- Red Line Lock: proyección directa, sin arranque desde cero ni retraso.
+    -- Solo afecta al dibujo; no cambia la selección ni el disparo de Silent Aim.
+    if silentAimEnabled and aimTarget and aimTarget.Character then
+        local aimPart = aimTarget.Character:FindFirstChild("Head")
+        local drawingCamera = Workspace.CurrentCamera
+        if aimPart and drawingCamera then
+            local viewport = drawingCamera.ViewportSize
+            local sp, vis = drawingCamera:WorldToViewportPoint(aimPart.Position)
+            if vis and sp.Z > 0 and viewport.X > 0 and viewport.Y > 0 then
+                local cx, cy = sp.X, sp.Y
+                local top = drawingCamera:WorldToViewportPoint(aimPart.Position + Vector3.new(0, 0.5, 0))
+                local bottom = drawingCamera:WorldToViewportPoint(aimPart.Position - Vector3.new(0, 0.5, 0))
+                local half = math.clamp((Vector2.new(top.X, top.Y) - Vector2.new(bottom.X, bottom.Y)).Magnitude / 2, 8, 25)
+                setLockSegment(redLine, viewport.X / 2, viewport.Y / 2, cx, cy)
+                setLockSegment(tracerLines[1], cx, cy - half, cx + half, cy)
+                setLockSegment(tracerLines[2], cx + half, cy, cx, cy + half)
+                setLockSegment(tracerLines[3], cx, cy + half, cx - half, cy)
+                setLockSegment(tracerLines[4], cx - half, cy, cx, cy - half)
+            else hideTracers() end
+        else hideTracers() end
+    else hideTracers() end
+
+    -- Player ESP y chams cada 2 frames. También ejecuta una pasada final al apagar todo.
+    local anyESP = nameESPEnabled or distanceESPEnabled or healthESPEnabled or chamsESPEnabled
+    local myChar = LocalPlayer.Character
+    local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+    local myPos  = myRoot and myRoot.Position
+
+    if _rsFrame % 2 == 0 and (anyESP or espWasActive) then
+        espWasActive = anyESP
+        for player, data in pairs(ESP) do
+            local char = player.Character
+            local hum  = char and char:FindFirstChildOfClass("Humanoid")
+            local head = char and char:FindFirstChild("Head")
+            local root = char and char:FindFirstChild("HumanoidRootPart")
+
+            if anyESP and char and hum and head and root and hum.Health > 0 then
+                if chamsESPEnabled then
+                    updatePlayerChams(player, char, hum)
+                else
+                    removePlayerChams(player)
+                end
+
+                local posHead, visHead = (Workspace.CurrentCamera or Camera):WorldToViewportPoint(head.Position)
+                local phX, phY = posHead.X, posHead.Y
+
+                if nameESPEnabled and visHead then
+                    data.Name.Visible = true
+                    data.Name.Text = player.Name
+                    data.Name.Position = Vector2.new(phX, phY - (healthESPEnabled and 48 or 30))
+                else data.Name.Visible = false end
+
+                if distanceESPEnabled and visHead then
+                    local dist = myPos and math.floor((myPos - root.Position).Magnitude) or 0
+                    data.Info.Visible = true
+                    data.Info.Text = dist .. "M"
+                    data.Info.Position = Vector2.new(phX, phY + 18)
+                else data.Info.Visible = false end
+
+                if healthESPEnabled and visHead then
+                    local pct = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+                    local barW, barH = 74, 6
+                    local barX = phX - barW / 2
+                    local barY = phY - 18
+                    data.HpBg.Position = Vector2.new(barX, barY)
+                    data.HpBg.Size = Vector2.new(barW, barH)
+                    data.HpBg.Visible = true
+                    data.HpBar.Position = Vector2.new(barX, barY)
+                    data.HpBar.Size = Vector2.new(barW * pct, barH)
+                    data.HpBar.Color = getHealthColor(hum)
+                    data.HpBar.Visible = true
+                    data.HealthText.Text = math.ceil(hum.Health) .. "/" .. math.ceil(hum.MaxHealth) .. " HP"
+                    data.HealthText.Position = Vector2.new(phX, phY - 34)
+                    data.HealthText.Color = getHealthColor(hum)
+                    data.HealthText.Visible = true
+                else
+                    data.HpBar.Visible = false
+                    data.HpBg.Visible = false
+                    data.HealthText.Visible = false
+                end
+
+                if not visHead then
+                    data.Name.Visible = false
+                    data.Info.Visible = false
+                    data.HpBar.Visible = false
+                    data.HpBg.Visible = false
+                    data.HealthText.Visible = false
+                end
+            else
+                hidePlayerESP(data)
+                removePlayerChams(player)
+            end
+        end
+    end
+end)
+
+-- ══════════════════════════════════════════════════════════════
+--  DROPPED ITEMS ESP + HACKER ESP — HEARTBEAT THROTTLEADO
+--  ★ SIN LÍMITE DE 20 OBJETOS: se muestran todos.
+-- ══════════════════════════════════════════════════════════════
+local _espHbFrame = 0
+RunService.Heartbeat:Connect(function()
+    _espHbFrame = _espHbFrame + 1
+
+    -- Hacker ESP (~10 Hz)
+    if _espHbFrame % 12 == 0 then
+        if not hackerESPEnabled then
+            for pl in pairs(hackerESPs) do removeHackerESP(pl) end
+        else
+            for _, player in ipairs(Players:GetPlayers()) do
+                if player ~= LocalPlayer and player.Character then
+                    local hrp = player.Character:FindFirstChild("HumanoidRootPart")
+                    if hrp then
+                        local vel = hrp.Velocity.Magnitude
+                        flagCounter[player] = flagCounter[player] or 0
+                        if vel > VELOCITY_LIMIT then flagCounter[player] = flagCounter[player] + 1
+                        else flagCounter[player] = 0 end
+                        if flagCounter[player] >= DETECT_FRAMES then createHackerESP(player)
+                        else removeHackerESP(player) end
+                    else
+                        removeHackerESP(player); lastPositions[player] = nil; flagCounter[player] = nil
+                    end
+                end
+            end
+        end
+    end
+
+    -- Dropped Items ESP (~15 Hz)
+    if _espHbFrame % 6 ~= 0 then return end
+
+    if _espHbFrame % 300 == 0 then cleanupItemDrawings() end
+
+    if not droppedESPEnabled then
+        for _, data in pairs(itemDrawings) do
+            if data.circle then data.circle.Visible = false end
+            if data.innerCircle then data.innerCircle.Visible = false end
+            if data.name then data.name.Visible = false end
+            if data.amount then data.amount.Visible = false end
+            if data.highlight then data.highlight.Enabled = false end
+        end
+        return
+    end
+
+    if not DroppedItems then return end
+    local myRoot2 = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    if not myRoot2 then return end
+    local myPos2 = myRoot2.Position
+
+    -- Ocultamos todos los dibujos previos
+    for _, data in pairs(itemDrawings) do
+        if data.circle then data.circle.Visible = false end
+        if data.innerCircle then data.innerCircle.Visible = false end
+        if data.name then data.name.Visible = false end
+        if data.amount then data.amount.Visible = false end
+        if data.highlight then data.highlight.Enabled = false end
+    end
+
+    -- Procesamos TODOS los items (sin límite de cantidad)
+    for _, model in ipairs(DroppedItems:GetChildren()) do
+        if model:IsA("Model") and model:FindFirstChild("PickUpZone") and not model:GetAttribute("Locked") then
+            local data = itemDrawings[model]
+            if not data then
+                data = {}
+                data.circle      = Drawing.new("Circle"); data.circle.Thickness = 2; data.circle.Transparency = 0.7; data.circle.Filled = false
+                data.innerCircle = Drawing.new("Circle"); data.innerCircle.Thickness = 2; data.innerCircle.Transparency = 1; data.innerCircle.Filled = true
+                data.name        = Drawing.new("Text");   data.name.Outline = true; data.name.OutlineColor = Color3.fromRGB(0,0,0); data.name.Center = true; data.name.Size = 16; data.name.Font = 4
+                data.amount      = Drawing.new("Text");   data.amount.Outline = true; data.amount.OutlineColor = Color3.fromRGB(0,0,0); data.amount.Center = true; data.amount.Size = 13; data.amount.Color = Color3.fromRGB(200,200,200)
+                itemDrawings[model] = data
+            end
+            if not data.highlight or not data.highlight.Parent then
+                local h = Instance.new("Highlight")
+                h.Name = "ESP_Highlight"; h.FillTransparency = 0.5; h.OutlineTransparency = 0.1; h.Adornee = model; h.Parent = model
+                data.highlight = h
+            end
+            local pos, vis = (Workspace.CurrentCamera or Camera):WorldToViewportPoint(model.PickUpZone.Position)
+            if vis then
+                local color  = getRarityColorForDrop(model)
+                local radius = math.clamp(100 / math.max(pos.Z, 0.1), 3, 6)
+                data.highlight.FillColor = color; data.highlight.OutlineColor = color; data.highlight.Enabled = true
+                data.circle.Position = Vector2.new(pos.X, pos.Y); data.circle.Radius = radius+5; data.circle.Color = color; data.circle.Visible = true
+                data.innerCircle.Position = Vector2.new(pos.X, pos.Y); data.innerCircle.Radius = radius; data.innerCircle.Color = color; data.innerCircle.Visible = true
+                data.name.Color = color; data.name.Position = Vector2.new(pos.X, pos.Y-radius-20); data.name.Text = model.Name; data.name.Visible = true
+                local amt = model:GetAttribute("Amount") or 1
+                data.amount.Position = Vector2.new(pos.X, pos.Y+radius+15); data.amount.Text = amt > 1 and "["..tostring(amt).."]" or ""; data.amount.Visible = amt > 1
+            end
+        end
+    end
+end)
+
+-- ══════════════════════════════════════════════════════════════
+--  UI VYLORA
+--  La lógica principal del script permanece fuera de este bloque.
+local function buildRickHubUI()
+    local Library = loadstring(game:HttpGet("https://pastefy.app/QpyE3ote/raw"))()
+    local Window = Library:CreateWindow({
+        Title = "Rick",
+        Theme = "Blue",
+        Accent = Color3.fromRGB(35, 125, 255),
+        AccentColor = Color3.fromRGB(35, 125, 255),
+        Size = Vector2.new(714, 588),
+        MenuKey = Enum.KeyCode.G,
+        ShowBinds = true,
+    })
+
+    local PlayersTab = Window:AddTab({Name="ESP", Icon="eye", Category="GENERAL"})
+    local MoveTab = Window:AddTab({Name="Movement", Icon="user-round", Category="GENERAL"})
+    local SpectateTab = Window:AddTab({Name="Spectate", Icon="video", Category="GENERAL"})
+    local MiscTab = Window:AddTab({Name="Misc", Icon="settings", Category="GENERAL"})
+
+    local esp = PlayersTab:AddSection({Name="Player ESP", Side="Left"})
+    esp:AddToggle({Text="Health ESP + HP", Default=false, Callback=function(v) healthESPEnabled=v end})
+    esp:AddToggle({Text="Player Chams", Default=false, Callback=function(v) chamsESPEnabled=v end})
+    esp:AddToggle({Text="Distance ESP", Default=false, Callback=function(v) distanceESPEnabled=v end})
+    esp:AddToggle({Text="ESP Hackers", Default=false, Callback=function(v) hackerESPEnabled=v end})
+    esp:AddToggle({Text="Inventory Viewer", Default=false, Callback=function(v)
+        inventoryESPEnabled=v
+        if v then
+            for _, player in ipairs(Players:GetPlayers()) do
+                if player ~= LocalPlayer and player.Character then
+                    createBillboardForPlayer(player)
+                end
+            end
+            inventoryConn = Players.PlayerAdded:Connect(function(player)
+                player.CharacterAdded:Connect(function()
+                    task.wait(0.2)
+                    if inventoryESPEnabled then
+                        createBillboardForPlayer(player)
+                        end
+                end)
+            end)
+        else
+            if inventoryConn then inventoryConn:Disconnect(); inventoryConn=nil end
+            for _, gui in pairs(PlayerBillboards) do if gui then gui:Destroy() end end
+            PlayerBillboards={}
+        end
+    end})
+    esp:AddToggle({Text="Dropped Items ESP", Default=false, Callback=function(v) droppedESPEnabled=v end})
+
+    local movement = MoveTab:AddSection({Name="Movement", Side="Left"})
+    movement:AddToggle({Text="High Jump", Default=false, Callback=function(v)
+        jumpPowerEnabled=v
+        if v then
+            if jumpConn_HJ then pcall(function() jumpConn_HJ:Disconnect() end) end
+            if LocalPlayer.Character then jumpConn_HJ=setupHighJump(LocalPlayer.Character) end
+        else
+            if jumpConn_HJ then pcall(function() jumpConn_HJ:Disconnect() end); jumpConn_HJ=nil end
+        end
+    end})
+    movement:AddToggle({Text="Infinite Stamina", Default=false, Callback=function(v)
+        infiniteStaminaEnabled=v
+        if v then setupStamina() else restoreStamina() end
+    end})
+    movement:AddToggle({Text="Hide Name", Default=false, Callback=function(v)
+        hideNameEnabled=v
+        applyHideNameToCurrent()
+    end})
+
+    local spectate = SpectateTab:AddSection({Name="Player", Side="Left"})
+    local function getSpectateNames()
+        local names={}
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player ~= LocalPlayer then table.insert(names, player.Name) end
+        end
+        return names
+    end
+    spectate:AddDropdown({Text="Select Player", Items=getSpectateNames(), Default="", Callback=function(v)
+        spectateTarget=v
+        if spectateEnabled then startSpectate() end
+    end})
+    spectate:AddToggle({Text="Spectate Player", Default=false, Callback=function(v)
+        spectateEnabled=v
+        if v then startSpectate() else stopSpectate() end
+    end})
+
+    local misc = MiscTab:AddSection({Name="Server & Account", Side="Left"})
+    misc:AddLabel({Text="Server tools"})
+    local jobIdValue=""
+    misc:AddTextbox({Text="Server JobId", Placeholder="Pega el JobId aquí...", Default="", Callback=function(v)
+        jobIdValue=(v or ""):gsub("%s+","")
+    end})
+    misc:AddButton({Text="Join by JobId", Callback=function()
+        local jid=(jobIdValue or ""):gsub("%s+","")
+        if jid ~= "" then
+            pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId,jid,LocalPlayer) end)
+        end
+    end})
+    misc:AddButton({Text="Copy JobId", Callback=function()
+        if type(setclipboard)=="function" then pcall(setclipboard,game.JobId) end
+    end})
+    misc:AddButton({Text="Save Config", Callback=function()
+        if Window.SaveConfig then pcall(function() Window:SaveConfig("RickHub") end) end
+    end})
+end
+
+buildRickHubUI()
